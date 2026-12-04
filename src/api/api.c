@@ -1468,7 +1468,7 @@ void z_publisher_put_options_default(z_publisher_put_options_t *options) {
     options->encoding = NULL;
     options->attachment = NULL;
     options->timestamp = NULL;
-#ifdef Z_FEATURE_UNSTABLE_API
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     options->source_info = NULL;
 #endif
 }
@@ -1498,6 +1498,8 @@ z_result_t _z_publisher_put_impl(const z_loaned_publisher_t *pub, z_moved_bytes_
     _z_source_info_t *source_info = NULL;
 #ifdef Z_FEATURE_UNSTABLE_API
     reliability = pub->reliability;
+#endif
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     if (opt.source_info != NULL) {
         source_info = opt.source_info;
     }
@@ -2154,7 +2156,7 @@ void z_query_reply_options_default(z_query_reply_options_t *options) {
     options->timestamp = NULL;
     options->is_express = false;
     options->attachment = NULL;
-#ifdef Z_FEATURE_UNSTABLE_API
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     options->source_info = NULL;
 #endif
 }
@@ -2174,7 +2176,7 @@ z_result_t z_query_reply(const z_loaned_query_t *query, const z_loaned_keyexpr_t
         opts = *options;
     }
     _z_source_info_t *source_info = NULL;
-#ifdef Z_FEATURE_UNSTABLE_API
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     source_info = opts.source_info;
 #endif
     z_result_t ret = _z_send_reply(_Z_RC_IN_VAL(query), &sess_rc, keyexpr, _z_bytes_from_moved(payload),

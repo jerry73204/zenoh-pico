@@ -331,7 +331,7 @@ typedef struct {
     z_timestamp_t *timestamp;
     bool is_express;
     z_moved_bytes_t *attachment;
-#ifdef Z_FEATURE_UNSTABLE_API
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     z_source_info_t *source_info;
 #endif
 } z_query_reply_options_t;
@@ -438,7 +438,7 @@ typedef struct {
     z_moved_encoding_t *encoding;
     z_timestamp_t *timestamp;
     z_moved_bytes_t *attachment;
-#ifdef Z_FEATURE_UNSTABLE_API
+#if defined(Z_FEATURE_UNSTABLE_API) || defined(Z_FEATURE_SOURCE_INFO_OPTIONS)
     z_source_info_t *source_info;
 #endif
 } z_publisher_put_options_t;
