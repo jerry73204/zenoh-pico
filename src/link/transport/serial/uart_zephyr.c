@@ -372,6 +372,21 @@ static void _z_serial_lpuart_arm(LPUART_Type *b) {
 }
 #endif /* _Z_ZEPHYR_SERIAL_FIFO_WATERMARK */
 
+/* The most bytes one uart_fifo_fill call may be handed. Zephyr's uart_stm32
+   (3.7) counts the bytes it writes in a uint8_t and loops while TXE stays set,
+   with interrupts locked, so a chunk over 255 bytes wraps the counter and the
+   call never returns wherever TXE re-asserts at once -- Renode's USART, or any
+   UART whose FIFO drains faster than the loop. Real silicon hides it because
+   TXE drops for a byte time after each write. The ISR's refill loop sends the
+   rest of a claim, so capping costs one more pass, not throughput. Every
+   uart_fifo_fill call in this file takes its length from _z_serial_fill_len
+   (nano-ros issue 3159; checked by nano-ros's check-zephyr-uart-fill-cap). */
+#define _Z_ZEPHYR_SERIAL_FIFO_FILL_MAX 255u
+_Static_assert(_Z_ZEPHYR_SERIAL_FIFO_FILL_MAX <= 255u, "uart_stm32 counts a fill in a uint8_t");
+static inline int _z_serial_fill_len(uint32_t n) {
+    return (int)(n > _Z_ZEPHYR_SERIAL_FIFO_FILL_MAX ? _Z_ZEPHYR_SERIAL_FIFO_FILL_MAX : n);
+}
+
 static void _z_serial_isr_body(const struct device *dev);
 
 #if defined(_Z_ZEPHYR_SERIAL_FIFO_WATERMARK)
@@ -467,7 +482,7 @@ static void _z_serial_isr_body(const struct device *dev) {
             uart_irq_tx_disable(dev);
             break;
         }
-        int w = uart_fifo_fill(dev, data, (int)n);
+        int w = uart_fifo_fill(dev, data, _z_serial_fill_len(n));
         if (w < 0) {
             w = 0;
         }
