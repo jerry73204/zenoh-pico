@@ -175,6 +175,45 @@ z_result_t _z_write(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr, _z_b
     z_result_t ret = _Z_RES_OK;
     _z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);
 
+#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    /* nano-ros issue 6688 -- local subscribers first, whatever the remote send
+     * does. This delivered locally only after `_z_send_n_msg`, and only when it
+     * succeeded: a same-session subscriber waited out the whole transmit path
+     * (batching, the link-tx lock, a send that blocks under congestion control)
+     * and lost the sample whenever the link did (router down, link broken). Full
+     * zenoh's `Session::resolve_put` calls its local callbacks whatever
+     * `send_push_consume` did. Local delivery takes ownership of what it is
+     * given, so when the sample also goes remote it gets shallow copies (the
+     * payload's slices are reference-counted, not duplicated) and the remote send
+     * keeps the originals. */
+    z_result_t local_ret = _Z_RES_OK;
+    if (_z_locality_allows_local(allowed_destination)) {
+        if (_z_locality_allows_remote(allowed_destination)) {
+            _z_bytes_t lpayload = _z_bytes_null();
+            _z_bytes_t lattachment = _z_bytes_null();
+            _z_encoding_t lencoding = _z_encoding_null();
+            local_ret = (payload == NULL) ? _Z_RES_OK : _z_bytes_copy(&lpayload, payload);
+            if (local_ret == _Z_RES_OK && attachment != NULL) {
+                local_ret = _z_bytes_copy(&lattachment, attachment);
+            }
+            if (local_ret == _Z_RES_OK && encoding != NULL) {
+                local_ret = _z_encoding_copy(&lencoding, encoding);
+            }
+            if (local_ret == _Z_RES_OK) {
+                local_ret = _z_session_deliver_push_locally(
+                    zn, &keyexpr->_inner, payload == NULL ? NULL : &lpayload, encoding == NULL ? NULL : &lencoding,
+                    kind, qos, timestamp, attachment == NULL ? NULL : &lattachment, reliability, source_info);
+            }
+            _z_bytes_drop(&lpayload);
+            _z_bytes_drop(&lattachment);
+            _z_encoding_clear(&lencoding);
+        } else {
+            local_ret = _z_session_deliver_push_locally(zn, &keyexpr->_inner, payload, encoding, kind, qos, timestamp,
+                                                        attachment, reliability, source_info);
+        }
+    }
+#endif
+
     if (_z_locality_allows_remote(allowed_destination)) {
         _z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);
         _z_network_message_t msg;
@@ -196,9 +235,9 @@ z_result_t _z_write(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr, _z_b
     }
 
 #if Z_FEATURE_LOCAL_SUBSCRIBER == 1
-    if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {
-        ret = _z_session_deliver_push_locally(zn, &keyexpr->_inner, payload, encoding, kind, qos, timestamp, attachment,
-                                              reliability, source_info);
+    // The remote send's failure is the caller's to see; a local one too.
+    if (ret == _Z_RES_OK) {
+        ret = local_ret;
     }
 #endif
     return ret;

@@ -19,6 +19,7 @@
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/keyexpr.h"
+#include "zenoh-pico/session/push.h"
 #include "zenoh-pico/session/query.h"
 #include "zenoh-pico/session/queryable.h"
 #include "zenoh-pico/session/reply.h"
@@ -71,11 +72,12 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
                                            _z_encoding_t *encoding, z_sample_kind_t kind, _z_n_qos_t qos,
                                            const _z_timestamp_t *timestamp, _z_bytes_t *attachment,
                                            z_reliability_t reliability, const _z_source_info_t *source_info) {
-    _z_transport_common_t *transport = _z_session_get_transport_common(zn);
-    if (transport == NULL) {
-        return _Z_ERR_INVALID;
-    }
-
+    /* nano-ros issue 6688 -- a local push needs the session, not a transport.
+     * This went through `_z_handle_network_message`, which only reads the
+     * session from the transport, and returned _Z_ERR_INVALID with no
+     * transport: so during a reconnect (the transport torn down, its type
+     * _Z_TRANSPORT_NONE) a local subscriber lost every sample. It now triggers
+     * the subscriptions directly, as that handler's push case does. */
     _z_wireexpr_t wireexpr = _z_keyexpr_alias_to_wire(keyexpr);
     _z_bytes_t payload2 = payload == NULL ? _z_bytes_null() : _z_bytes_steal(payload);
     _z_bytes_t attachment2 = attachment == NULL ? _z_bytes_null() : _z_bytes_steal(attachment);
@@ -96,7 +98,7 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
             return _Z_ERR_INVALID;
     }
 
-    return _z_handle_network_message(transport, &msg, NULL);
+    return _z_trigger_push(zn, &msg._body._push, msg._reliability, NULL);
 }
 #else
 z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t *keyexpr, _z_bytes_t *payload,
