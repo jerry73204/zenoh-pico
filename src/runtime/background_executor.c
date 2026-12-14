@@ -329,6 +329,22 @@ bool _z_background_executor_next_wake_ms(_z_background_executor_t *be, bool (*sk
     return found;
 }
 
+size_t _z_background_executor_wake_sleeping(_z_background_executor_t *be, bool (*pick)(const _z_fut_t *fut)) {
+    if (_Z_RC_IS_NULL(&be->_inner)) {
+        return 0;
+    }
+    _z_background_executor_inner_t *inner = _Z_RC_IN_VAL(&be->_inner);
+    if (_z_atomic_bool_load(&inner->_started, _z_memory_order_acquire)) {
+        return 0;  // the background thread owns the executor and reads the link itself
+    }
+    if (_z_mutex_lock(&inner->_mutex) != _Z_RES_OK) {
+        return 0;
+    }
+    size_t woken = _z_executor_wake_sleeping(&inner->_executor, pick);
+    _z_mutex_unlock(&inner->_mutex);
+    return woken;
+}
+
 bool _z_background_executor_is_running(const _z_background_executor_t *be) {
     if (_Z_RC_IS_NULL(&be->_inner)) {
         return false;

@@ -69,6 +69,9 @@ bool _z_background_executor_is_running(const _z_background_executor_t *be);
 bool _z_background_executor_spin_once(_z_background_executor_t *be);
 // nano-ros: `_z_executor_next_wake_ms` under the executor's lock, for a caller-driven executor. Returns false when the
 // background thread is running (it owns the executor) as well as when no counted future exists.
+// nano-ros: `_z_executor_wake_sleeping` under the executor's lock, for a caller-driven executor. Returns 0 when the
+// background thread owns the executor.
+size_t _z_background_executor_wake_sleeping(_z_background_executor_t *be, bool (*pick)(const _z_fut_t *fut));
 bool _z_background_executor_next_wake_ms(_z_background_executor_t *be, bool (*skip)(const _z_fut_t *fut),
                                          uint64_t *out_ms);
 #ifdef __cplusplus

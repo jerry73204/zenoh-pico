@@ -3420,6 +3420,25 @@ bool zp_spin_once(const z_loaned_session_t *zs);
  */
 bool zp_next_wake_ms(const z_loaned_session_t *zs, uint64_t *out_ms);
 
+/**
+ * nano-ros: make the session's sleeping link read futures due now, so the next ``zp_spin_once`` reads the link.
+ *
+ * In a single-thread build the read future sleeps for ``Z_RUNTIME_IDLE_READ_TASK_SLEEP`` after a read that found no
+ * data, which is what lets ``zp_spin_once`` report an idle executor. A caller that parks on the link's descriptor
+ * calls this after the park, so an arrival is read at once instead of at the read future's next timed wake. A future
+ * that finds no data sleeps again, so the executor still reports idle.
+ *
+ * Parameters:
+ *   zs: Pointer to a :c:type:`z_loaned_session_t`.
+ *
+ * In a multi-thread build the executor is changed under its lock, and only for a session whose background executor
+ * thread was never started; with that thread running it does nothing.
+ *
+ * Return:
+ *   How many futures it woke (0 when the session is closed or no read future was sleeping).
+ */
+size_t zp_wake_link_read(const z_loaned_session_t *zs);
+
 #ifdef Z_FEATURE_UNSTABLE_API
 /**
  * Gets the default reliability value (unstable).

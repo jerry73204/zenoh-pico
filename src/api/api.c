@@ -2644,6 +2644,18 @@ bool zp_next_wake_ms(const z_loaned_session_t *zs, uint64_t *out_ms) {
 #endif
 }
 
+size_t zp_wake_link_read(const z_loaned_session_t *zs) {
+    if (z_session_is_closed(zs)) {
+        return 0;
+    }
+#if Z_FEATURE_MULTI_THREAD == 1
+    return _z_background_executor_wake_sleeping((_z_background_executor_t *)&_Z_RC_IN_VAL(zs)->_runtime,
+                                                _zp_is_link_read_fut);
+#else
+    return _z_executor_wake_sleeping((_z_executor_t *)&_Z_RC_IN_VAL(zs)->_runtime, _zp_is_link_read_fut);
+#endif
+}
+
 #ifdef Z_FEATURE_UNSTABLE_API
 z_reliability_t z_reliability_default(void) { return Z_RELIABILITY_DEFAULT; }
 #endif

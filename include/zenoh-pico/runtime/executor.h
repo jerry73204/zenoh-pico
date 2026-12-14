@@ -242,6 +242,10 @@ _z_executor_status_t _z_executor_get_status(const _z_executor_t *executor);
 // is woken by its link's receive interrupt passes the link's read future as `skip`: that
 // future only polls the link, so its 1 ms idle wake is not work the caller must wake for.
 bool _z_executor_next_wake_ms(const _z_executor_t *executor, bool (*skip)(const _z_fut_t *fut), uint64_t *out_ms);
+// nano-ros: make every sleeping future that `pick` matches due now (moved to the ready queue), whatever its wake-up
+// time. A caller whose park already knows the link is readable uses it so the next spin reads it, instead of waiting
+// out the read future's idle sleep. Returns how many futures it woke.
+size_t _z_executor_wake_sleeping(_z_executor_t *executor, bool (*pick)(const _z_fut_t *fut));
 _z_executor_status_t _z_executor_spin(_z_executor_t *executor);
 
 _z_fut_status_t _z_executor_get_fut_status(const _z_executor_t *executor, const _z_fut_handle_t *handle);

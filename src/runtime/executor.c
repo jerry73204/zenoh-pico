@@ -91,6 +91,31 @@ bool _z_executor_next_wake_ms(const _z_executor_t *executor, bool (*skip)(const 
     return true;
 }
 
+size_t _z_executor_wake_sleeping(_z_executor_t *executor, bool (*pick)(const _z_fut_t *fut)) {
+    _z_sleeping_fut_pqueue_set_ctx(&executor->_sleeping_tasks, &executor->_tasks);
+    // The sleeping queue is a heap ordered by wake-up time, so a future cannot be taken out of the middle of it:
+    // empty it, move the picked futures to the ready queue, and push the rest back.
+    _z_fut_data_hmap_iter_t kept[Z_RUNTIME_MAX_TASKS];
+    size_t n_kept = 0;
+    size_t woken = 0;
+    _z_fut_data_hmap_iter_t idx;
+    while (_z_sleeping_fut_pqueue_pop(&executor->_sleeping_tasks, &idx)) {
+        _z_fut_data_t *data = &_z_fut_data_hmap_at(&executor->_tasks, idx)->val;
+        if (data->_fut._fut_fn != NULL && pick(&data->_fut)) {
+            data->_schedule = _z_fut_schedule_ready();
+            // can't fail since we have enough capacity for all tasks in the hashmap
+            _z_fut_data_hmap_index_deque_push_back(&executor->_ready_tasks, &idx);
+            woken++;
+        } else {
+            kept[n_kept++] = idx;
+        }
+    }
+    for (size_t i = 0; i < n_kept; i++) {
+        _z_sleeping_fut_pqueue_push(&executor->_sleeping_tasks, &kept[i]);
+    }
+    return woken;
+}
+
 _z_executor_status_t _z_executor_get_next_fut(_z_executor_t *executor, _z_fut_data_hmap_iter_t *task_idx) {
     _z_executor_status_t result;
     result.status = _Z_EXECUTOR_STATE_NO_TASKS;
