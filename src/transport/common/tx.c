@@ -635,6 +635,53 @@ z_result_t _z_transport_tx_try_send_t_msg(_z_transport_common_t *ztc, const _z_t
     if (_z_transport_tx_mutex_lock(ztc, false) != _Z_RES_OK) {
         return _Z_RES_OK;  // TX busy — caller should retry later
     }
+#if Z_FEATURE_TX_SPLIT_LOCK == 1 && Z_FEATURE_BATCHING == 1 && Z_FEATURE_MULTI_THREAD == 1
+    // nano-ros issue 6679 -- under split lock no write happens under
+    // `_mutex_tx`, the keep-alive's included: it used to take the link mutex
+    // BLOCKING while holding `_mutex_tx` (in `_z_transport_tx_flush_buffer`),
+    // so a keep-alive that met a flush mid-write stalled every publisher for
+    // that write and then its own. A keep-alive only has to prove the session
+    // alive, and any frame the peer receives does that, so it never waits:
+    //   - the link busy: a writer is proving liveness; skip;
+    //   - a parked batch, or a batch in progress: ship that (the link mutex
+    //     alone), which proves liveness in its place;
+    //   - otherwise: encode the keep-alive into the empty buffer and ship it
+    //     the way the batch flush does (steal into the spare, release
+    //     `_mutex_tx`, write under the link mutex).
+    if (!_z_transport_batch_hold_tx_mutex()) {
+        if (_z_transport_link_tx_try_lock(ztc) != _Z_RES_OK) {
+            _z_transport_tx_mutex_unlock(ztc);
+            return _Z_RES_OK;
+        }
+        z_result_t ret = _Z_RES_OK;
+        if (ztc->_spare_pending) {
+            _z_transport_tx_mutex_unlock(ztc);
+            ret = _z_transport_tx_drain_pending_spare_locked(ztc, peers);
+            _z_transport_link_tx_unlock(ztc);
+            return ret;
+        }
+        if (!_z_transport_tx_batch_has_data(ztc)) {
+            __unsafe_z_prepare_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
+            ret = _z_transport_message_encode(&ztc->_wbuf, t_msg);
+            if (ret != _Z_RES_OK) {
+                _z_wbuf_reset(&ztc->_wbuf);
+                _z_transport_link_tx_unlock(ztc);
+                _z_transport_tx_mutex_unlock(ztc);
+                return ret;
+            }
+        }
+        __unsafe_z_finalize_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
+        _z_wbuf_t stolen = ztc->_wbuf;
+        ztc->_wbuf = ztc->_wbuf_spare;
+        ztc->_wbuf_spare = stolen;
+        ztc->_batch_count = 0;
+        _z_transport_tx_mutex_unlock(ztc);
+        ret = _z_transport_tx_send_finalized_locked(ztc, &ztc->_wbuf_spare, peers);
+        _z_wbuf_reset(&ztc->_wbuf_spare);
+        _z_transport_link_tx_unlock(ztc);
+        return ret;
+    }
+#endif
     z_result_t ret = _z_transport_tx_send_t_msg_inner(ztc, t_msg, peers);
     _z_transport_tx_mutex_unlock(ztc);
     return ret;
@@ -757,8 +804,26 @@ static z_result_t _z_transport_tx_send_n_batch(_z_transport_common_t *ztc, z_con
                 }
                 return _Z_RES_OK;
             }
+            // nano-ros issue 6679 -- an overflow-parked batch (older SNs) goes
+            // first, and it goes under the link mutex alone: the spare is
+            // what this batch would be swapped into, so draining it here
+            // would write a whole batch to the socket under `_mutex_tx`,
+            // stalling every publisher for it. Release `_mutex_tx` (holding
+            // the link keeps the parked batch ahead of anything encoded
+            // later), ship the parked batch, and leave the current one for
+            // the next flush -- the same shape as the empty-batch branch
+            // above and as the express and overflow paths. Cost: after an
+            // overflow, the current batch waits up to one more flush period.
+            if (ztc->_spare_pending && !_z_transport_batch_hold_tx_mutex()) {
+                _z_transport_tx_mutex_unlock(ztc);
+                ret = _z_transport_tx_drain_pending_spare_locked(ztc, peers);
+                _z_transport_link_tx_unlock(ztc);
+                return ret;
+            }
             __unsafe_z_finalize_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
-            // Ship any overflow-parked batch first (older SNs).
+            // Ship any overflow-parked batch first (older SNs). Reached only
+            // when the batch holds `_mutex_tx` for its whole life, where it
+            // cannot be released.
             ret = _z_transport_tx_drain_pending_spare_locked(ztc, peers);
             if (ret != _Z_RES_OK) {
                 _z_transport_link_tx_unlock(ztc);
