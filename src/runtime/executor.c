@@ -52,7 +52,15 @@ _z_executor_status_t _z_executor_get_status(const _z_executor_t *executor) {
             result.status = _Z_EXECUTOR_STATE_READY_TO_EXECUTE_TASK;
         } else {
             result.status = _Z_EXECUTOR_STATE_SHOULD_WAIT;
+            /* nano-ros issue 6634 -- report when the task WILL be ready, not
+             * its wake-up time: the test above wants a whole ms past it. The
+             * waiter sleeps until this instant; with the bare wake-up time it
+             * found nothing left to wait for during that ms and spun, and on a
+             * simulated-time host (Zephyr native_sim) the clock does not move
+             * while a thread spins, so it spun forever. 2 ms, not 1: past the
+             * ready instant whatever the clock's resolution. */
             result.next_wake_up_time = wake_up_time;
+            z_clock_advance_ms(&result.next_wake_up_time, 2);
         }
     } else {
         result.status = _Z_EXECUTOR_STATE_NO_TASKS;
@@ -148,7 +156,15 @@ _z_executor_status_t _z_executor_get_next_fut(_z_executor_t *executor, _z_fut_da
         } else {
             // No non-sleeping task, we should wait for the sleeping task to be ready.
             result.status = _Z_EXECUTOR_STATE_SHOULD_WAIT;
+            /* nano-ros issue 6634 -- report when the task WILL be ready, not
+             * its wake-up time: the test above wants a whole ms past it. The
+             * waiter sleeps until this instant; with the bare wake-up time it
+             * found nothing left to wait for during that ms and spun, and on a
+             * simulated-time host (Zephyr native_sim) the clock does not move
+             * while a thread spins, so it spun forever. 2 ms, not 1: past the
+             * ready instant whatever the clock's resolution. */
             result.next_wake_up_time = wake_up_time;
+            z_clock_advance_ms(&result.next_wake_up_time, 2);
         }
     } else if (_z_fut_data_hmap_index_deque_pop_front(&executor->_ready_tasks, task_idx)) {
         // We have a non-sleeping task to execute

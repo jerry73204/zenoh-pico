@@ -79,8 +79,17 @@ z_result_t _z_background_executor_inner_run_forever(_z_background_executor_inner
             _Z_CLEAN_RETURN_IF_ERR(_z_condvar_wait(&be->_condvar, &be->_mutex), _z_mutex_unlock(&be->_mutex));
         } else if (res.status == _Z_EXECUTOR_STATE_SHOULD_WAIT) {  // we have pending timed tasks but they are not
                                                                    // ready yet, sleep until the next one is ready
+            /* nano-ros issue 6634 -- sleep for ANY time left, never spin out the
+             * last millisecond. The old `> 1` (ms, truncated) guard re-ran the
+             * executor with up to 2 ms left, which only ends because the clock
+             * moves while this thread spins. On a simulated-time host it does
+             * not: Zephyr native_sim advances time only when the CPU idles, so
+             * the deadline never came, this thread spun forever and every other
+             * thread starved (a reopen retry that never ran, measured under
+             * load). The platform's wait must then block for a deadline under
+             * its own resolution too, not return at once. */
             z_clock_t now = z_clock_now();
-            if (zp_clock_elapsed_ms_since(&res.next_wake_up_time, &now) > 1) {  // sleep until next task is ready
+            if (zp_clock_elapsed_us_since(&res.next_wake_up_time, &now) > 0) {  // sleep until next task is ready
                 z_result_t wait_result = _z_condvar_wait_until(&be->_condvar, &be->_mutex, &res.next_wake_up_time);
                 if (wait_result != Z_ETIMEDOUT && wait_result != _Z_RES_OK) {
                     return _z_mutex_unlock(&be->_mutex);
