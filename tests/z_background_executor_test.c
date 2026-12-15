@@ -675,8 +675,19 @@ static void test_caller_next_wake_ms(void) {
     _z_fut_t fut = _z_fut_new(&arg, fn_reschedule_once, destroy_fn);
     assert(_z_background_executor_spawn(&be, &fut, NULL) == _Z_RES_OK);
     assert(_z_background_executor_next_wake_ms(&be, NULL, &ms) && ms == 0);  // ready now
-    assert(_z_background_executor_spin_once(&be) == false);                  // runs, then sleeps 400 ms
-    assert(_z_background_executor_next_wake_ms(&be, NULL, &ms) && ms > 300 && ms <= 400);
+    z_clock_t before_spin = z_clock_now();
+    assert(_z_background_executor_spin_once(&be) == false);  // runs, then sleeps 400 ms
+    assert(_z_background_executor_next_wake_ms(&be, NULL, &ms));
+    // nano-ros issue 6720: both bounds allow the whole-millisecond rounding.
+    // The wake-up time and "now" are each truncated to milliseconds, so a read
+    // right after the spin can say 401 (half the runs did, which was this
+    // test's flake). The floor is 400 ms less the time since the spin began,
+    // not a fixed 300 ms, so a slow host between the spin and the read is not
+    // a failure either.
+    z_clock_t after_read = z_clock_now();
+    unsigned long since_spin_ms = zp_clock_elapsed_ms_since(&after_read, &before_spin);
+    assert(ms <= 401);
+    assert(ms + since_spin_ms + 2 >= 400);
 
     _z_background_executor_destroy(&be);
     test_arg_clear(&arg);
