@@ -475,6 +475,51 @@ static void train_uses_exactly_its_reserved_sns(void) {
     close_fake_session();
 }
 
+// 8. nano-ros issue 6679 -- a keep-alive that meets a busy link never waits
+//    for it while holding the tx mutex. It used to try the tx mutex, then
+//    take the link mutex BLOCKING, so every publisher stalled behind the
+//    write in progress. Now it skips (any frame proves the session alive),
+//    and a publisher right behind it only encodes.
+static atomic_int g_keep_alive_done;
+
+static void *keep_alive_sender(void *arg) {
+    (void)arg;
+    _z_transport_message_t t_msg = _z_t_msg_make_keep_alive();
+    _z_transport_tx_try_send_t_msg(&g_zn._tp._transport._unicast._common, &t_msg, NULL);
+    atomic_store(&g_keep_alive_done, 1);
+    return NULL;
+}
+
+static void keep_alive_never_holds_publishers_behind_a_busy_link(void) {
+    printf("a keep-alive that meets a busy link leaves publishers' tx-mutex wait bounded\n");
+    open_fake_session();
+    atomic_store(&g_write_delay_us, 40000);
+    atomic_store(&g_train_done, 0);
+    atomic_store(&g_keep_alive_done, 0);
+    _z_task_t t_train;
+    _z_task_init(&t_train, NULL, train_sender, NULL);
+    while (atomic_load(&g_in_write) == 0 && atomic_load(&g_train_done) == 0) {
+        z_sleep_us(100);
+    }
+    _z_task_t t_ka;
+    _z_task_init(&t_ka, NULL, keep_alive_sender, NULL);
+    z_sleep_ms(5);  // the keep-alive reaches the link while the train holds it
+    z_clock_t start = z_clock_now();
+    z_result_t ret = send_push(16);
+    unsigned long pub_ms = z_clock_elapsed_ms(&start);
+    bool ka_done = atomic_load(&g_keep_alive_done) != 0;
+    bool train_still_running = atomic_load(&g_train_done) == 0;
+    _z_task_join(&t_ka);
+    _z_task_join(&t_train);
+    _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
+    printf("        the publish took %lu ms; the keep-alive was %s; the train %s\n", pub_ms,
+           ka_done ? "done" : "still waiting", train_still_running ? "still on the wire" : "done");
+    CHECK(ret == _Z_RES_OK, "the publish succeeds");
+    CHECK(ka_done && train_still_running, "the keep-alive returns while the link is still busy");
+    CHECK(pub_ms < 10 && train_still_running, "the publish returns while the link is still busy");
+    close_fake_session();
+}
+
 int main(void) {
     parked_batch_precedes_fragments();
     fragment_and_detached_send_never_overlap();
@@ -483,6 +528,7 @@ int main(void) {
     small_publisher_keeps_going_during_overflow_drains();
     express_waits_for_the_link_without_the_tx_mutex();
     train_uses_exactly_its_reserved_sns();
+    keep_alive_never_holds_publishers_behind_a_busy_link();
     if (failures != 0) {
         printf("%d check(s) failed\n", failures);
         return 1;
