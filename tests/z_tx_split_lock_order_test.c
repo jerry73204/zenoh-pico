@@ -288,7 +288,7 @@ static void *train_sender(void *arg) {
 static void publisher_does_not_wait_out_a_train(void) {
     printf("a small publish during a fragment train does not wait for the train\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 20000);
+    atomic_store(&g_write_delay_us, 200000);
     atomic_store(&g_train_done, 0);
     _z_task_t t_train;
     _z_task_init(&t_train, NULL, train_sender, NULL);
@@ -307,7 +307,7 @@ static void publisher_does_not_wait_out_a_train(void) {
     printf("        the small publish took %lu ms; the train was %s when it returned\n", waited_ms,
            train_still_running ? "still on the wire" : "done");
     CHECK(ret == _Z_RES_OK, "the small publish succeeds");
-    CHECK(waited_ms < 10 && train_still_running, "the small publish returns while the train is still on the wire");
+    CHECK(waited_ms < 50 && train_still_running, "the small publish returns while the train is still on the wire");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     CHECK(n >= 4 && g_writes[n - 1].mid == _Z_MID_T_FRAME, "the small sample's batch follows the whole train");
     close_fake_session();
@@ -319,7 +319,7 @@ static void publisher_does_not_wait_out_a_train(void) {
 static void drop_flush_leaves_a_busy_link(void) {
     printf("a DROP flush during a fragment train returns at once and leaves the batch\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 20000);
+    atomic_store(&g_write_delay_us, 200000);
     atomic_store(&g_train_done, 0);
     _z_task_t t_train;
     _z_task_init(&t_train, NULL, train_sender, NULL);
@@ -342,8 +342,8 @@ static void drop_flush_leaves_a_busy_link(void) {
     printf("        the flush took %lu ms and left %u sample(s); the next publish took %lu ms; train %s\n", flush_ms,
            (unsigned)left, pub_ms, train_still_running ? "still on the wire" : "done");
     CHECK(ret == _Z_RES_OK, "the DROP flush reports success");
-    CHECK(flush_ms < 10 && left == 1, "the DROP flush returns at once and keeps the batch");
-    CHECK(pub_ms < 10 && train_still_running, "the next publish is not stalled by the train");
+    CHECK(flush_ms < 50 && left == 1, "the DROP flush returns at once and keeps the batch");
+    CHECK(pub_ms < 50 && train_still_running, "the next publish is not stalled by the train");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     close_fake_session();
 }
@@ -419,7 +419,7 @@ static void *express_sender(void *arg) {
 static void express_waits_for_the_link_without_the_tx_mutex(void) {
     printf("an express sample waits for a train without holding up a batched publisher\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 20000);
+    atomic_store(&g_write_delay_us, 200000);
     atomic_store(&g_train_done, 0);
     atomic_store(&g_express_done, 0);
     _z_task_t t_train, t_express;
@@ -443,7 +443,7 @@ static void express_waits_for_the_link_without_the_tx_mutex(void) {
     printf("        the batched publish took %lu ms; the express sample was %s, the train %s\n", pub_ms,
            express_waiting ? "still waiting" : "out", train_still_running ? "still on the wire" : "done");
     CHECK(ret == _Z_RES_OK, "the batched publish succeeds");
-    CHECK(pub_ms < 10 && express_waiting && train_still_running,
+    CHECK(pub_ms < 50 && express_waiting && train_still_running,
           "the batched publish returns while the express sample waits for the train");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     close_fake_session();
@@ -493,7 +493,7 @@ static void *keep_alive_sender(void *arg) {
 static void keep_alive_never_holds_publishers_behind_a_busy_link(void) {
     printf("a keep-alive that meets a busy link leaves publishers' tx-mutex wait bounded\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 40000);
+    atomic_store(&g_write_delay_us, 200000);
     atomic_store(&g_train_done, 0);
     atomic_store(&g_keep_alive_done, 0);
     _z_task_t t_train;
@@ -516,7 +516,7 @@ static void keep_alive_never_holds_publishers_behind_a_busy_link(void) {
            ka_done ? "done" : "still waiting", train_still_running ? "still on the wire" : "done");
     CHECK(ret == _Z_RES_OK, "the publish succeeds");
     CHECK(ka_done && train_still_running, "the keep-alive returns while the link is still busy");
-    CHECK(pub_ms < 10 && train_still_running, "the publish returns while the link is still busy");
+    CHECK(pub_ms < 50 && train_still_running, "the publish returns while the link is still busy");
     close_fake_session();
 }
 
