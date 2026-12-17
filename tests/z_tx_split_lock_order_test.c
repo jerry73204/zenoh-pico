@@ -24,6 +24,7 @@
 // Build with -DZ_FEATURE_TX_SPLIT_LOCK=1 (batching, fragmentation and
 // multi-thread on, the defaults); without split lock the test reports a skip.
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,45 @@ static atomic_int g_overlaps;
 static atomic_int g_write_delay_us;
 static int failures = 0;
 
+// A held link. With g_hold set, write number N (1-based, in the order writes
+// begin) waits until the test releases it (g_released >= N) or until
+// g_hold_timeout_ms passes. "Did this call wait for the link?" is then a
+// question of ORDER -- did it return while the write it raced is still held --
+// and a starved host cannot answer that wrongly, where a wall-clock allowance
+// (a call must take under 50 ms while the link takes 200) reads a descheduled
+// caller as a lock-order regression. The timeout only makes a regressed call
+// return; a write it lets go is counted in g_hold_expired, and the call that
+// waited for it then sees the write finished and fails its check. With
+// g_lapse_opens_link the first lapse lets every later write through too, so a
+// regressed case costs one watchdog, not one per write.
+#define HOLD_WATCHDOG_MS 10000
+
+static atomic_int g_hold;
+static atomic_int g_hold_timeout_ms;
+static atomic_int g_started;   // writes begun; the latest one's number
+static atomic_int g_finished;  // writes returned (writes never overlap, so 1..g_finished)
+static atomic_int g_released;  // writes 1..g_released may complete
+static atomic_int g_hold_expired;
+static atomic_int g_lapse_opens_link;
+
+static void hold_link(int timeout_ms, bool lapse_opens_link) {
+    atomic_store(&g_lapse_opens_link, lapse_opens_link ? 1 : 0);
+    atomic_store(&g_released, 0);
+    atomic_store(&g_hold_expired, 0);
+    atomic_store(&g_hold_timeout_ms, timeout_ms);
+    atomic_store(&g_hold, 1);
+}
+
+static void release_write(int n) { atomic_store(&g_released, n); }
+
+static void release_link(void) {
+    atomic_store(&g_hold, 0);
+    atomic_store(&g_released, INT_MAX);
+}
+
+// Write N has begun and has not returned.
+static bool write_held(int n) { return atomic_load(&g_started) >= n && atomic_load(&g_finished) < n; }
+
 #define CHECK(cond, what)                   \
     do {                                    \
         if (!(cond)) {                      \
@@ -82,6 +122,21 @@ static size_t fake_write(const struct _z_link_t *self, const uint8_t *ptr, size_
     if (atomic_fetch_add(&g_in_write, 1) != 0) {
         atomic_fetch_add(&g_overlaps, 1);
     }
+    int me = atomic_fetch_add(&g_started, 1) + 1;
+    if (atomic_load(&g_hold)) {
+        z_clock_t start = z_clock_now();
+        while (atomic_load(&g_released) < me) {
+            if (z_clock_elapsed_ms(&start) >= (unsigned long)atomic_load(&g_hold_timeout_ms)) {
+                atomic_fetch_add(&g_hold_expired, 1);
+                if (atomic_load(&g_lapse_opens_link)) {
+                    atomic_store(&g_hold, 0);
+                    atomic_store(&g_released, INT_MAX);
+                }
+                break;
+            }
+            z_sleep_us(100);
+        }
+    }
     int delay = atomic_load(&g_write_delay_us);
     if (delay > 0) {
         z_sleep_us((size_t)delay);
@@ -91,6 +146,7 @@ static size_t fake_write(const struct _z_link_t *self, const uint8_t *ptr, size_
         g_writes[i].mid = ptr[0] & 0x1f;
         g_writes[i].sn = decode_zint(ptr + 1, len - 1);
     }
+    atomic_fetch_add(&g_finished, 1);
     atomic_fetch_sub(&g_in_write, 1);
     return len;
 }
@@ -120,6 +176,11 @@ static void open_fake_session(void) {
     atomic_store(&g_nwrites, 0);
     atomic_store(&g_overlaps, 0);
     atomic_store(&g_write_delay_us, 0);
+    atomic_store(&g_hold, 0);
+    atomic_store(&g_started, 0);
+    atomic_store(&g_finished, 0);
+    atomic_store(&g_released, 0);
+    atomic_store(&g_hold_expired, 0);
 }
 
 static void close_fake_session(void) {
@@ -274,8 +335,8 @@ static void fragment_and_detached_send_never_overlap(void) {
 
 // 3. nano-ros issue 2614: a fragment train is written under the link mutex
 //    only, so a publisher that appends to the batch while it is on the wire
-//    does not wait for it. The link takes 20 ms per write; a train of three
-//    or more fragments holds it for 60 ms or more.
+//    does not wait for it. The train's first write is held until the publish
+//    has returned, so a publish that waited for the link cannot see it held.
 static atomic_int g_train_done;
 
 static void *train_sender(void *arg) {
@@ -285,29 +346,36 @@ static void *train_sender(void *arg) {
     return NULL;
 }
 
+// Start a fragment train whose first write the link holds, and wait for that
+// write to begin.
+static void start_held_train(_z_task_t *t_train) {
+    hold_link(HOLD_WATCHDOG_MS, true);
+    atomic_store(&g_train_done, 0);
+    _z_task_init(t_train, NULL, train_sender, NULL);
+    while (atomic_load(&g_started) == 0 && atomic_load(&g_train_done) == 0) {
+        z_sleep_us(100);
+    }
+}
+
 static void publisher_does_not_wait_out_a_train(void) {
     printf("a small publish during a fragment train does not wait for the train\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 200000);
-    atomic_store(&g_train_done, 0);
     _z_task_t t_train;
-    _z_task_init(&t_train, NULL, train_sender, NULL);
-    while (atomic_load(&g_in_write) == 0 && atomic_load(&g_train_done) == 0) {
-        z_sleep_us(100);
-    }
+    start_held_train(&t_train);
     z_clock_t start = z_clock_now();
     z_result_t ret = send_push(16);
-    unsigned long waited_ms = z_clock_elapsed_ms(&start);
-    bool train_still_running = atomic_load(&g_train_done) == 0;
+    unsigned long took_ms = z_clock_elapsed_ms(&start);
+    bool train_held = write_held(1);
+    release_link();
     _z_task_join(&t_train);
     _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
     int n = atomic_load(&g_nwrites);
     int bad = -1;
     dump_writes(n);
-    printf("        the small publish took %lu ms; the train was %s when it returned\n", waited_ms,
-           train_still_running ? "still on the wire" : "done");
+    printf("        the small publish took %lu ms; the train's first write was %s when it returned\n", took_ms,
+           train_held ? "still held" : "done");
     CHECK(ret == _Z_RES_OK, "the small publish succeeds");
-    CHECK(waited_ms < 50 && train_still_running, "the small publish returns while the train is still on the wire");
+    CHECK(train_held, "the small publish returns while the train's first write is still on the wire");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     CHECK(n >= 4 && g_writes[n - 1].mid == _Z_MID_T_FRAME, "the small sample's batch follows the whole train");
     close_fake_session();
@@ -319,31 +387,24 @@ static void publisher_does_not_wait_out_a_train(void) {
 static void drop_flush_leaves_a_busy_link(void) {
     printf("a DROP flush during a fragment train returns at once and leaves the batch\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 200000);
-    atomic_store(&g_train_done, 0);
     _z_task_t t_train;
-    _z_task_init(&t_train, NULL, train_sender, NULL);
-    while (atomic_load(&g_in_write) == 0 && atomic_load(&g_train_done) == 0) {
-        z_sleep_us(100);
-    }
+    start_held_train(&t_train);
     send_push(16);
-    z_clock_t start = z_clock_now();
     z_result_t ret = _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_DROP);
-    unsigned long flush_ms = z_clock_elapsed_ms(&start);
+    bool flush_held = write_held(1);
     size_t left = g_zn._tp._transport._unicast._common._batch_count;
-    start = z_clock_now();
     send_push(16);
-    unsigned long pub_ms = z_clock_elapsed_ms(&start);
-    bool train_still_running = atomic_load(&g_train_done) == 0;
+    bool pub_held = write_held(1);
+    release_link();
     _z_task_join(&t_train);
     _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
     int n = atomic_load(&g_nwrites);
     int bad = -1;
-    printf("        the flush took %lu ms and left %u sample(s); the next publish took %lu ms; train %s\n", flush_ms,
-           (unsigned)left, pub_ms, train_still_running ? "still on the wire" : "done");
+    printf("        the flush returned with the train %s and left %u sample(s); the next publish with it %s\n",
+           flush_held ? "held" : "done", (unsigned)left, pub_held ? "held" : "done");
     CHECK(ret == _Z_RES_OK, "the DROP flush reports success");
-    CHECK(flush_ms < 50 && left == 1, "the DROP flush returns at once and keeps the batch");
-    CHECK(pub_ms < 50 && train_still_running, "the next publish is not stalled by the train");
+    CHECK(flush_held && left == 1, "the DROP flush returns while the link is busy and keeps the batch");
+    CHECK(pub_held, "the next publish is not stalled by the train");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     close_fake_session();
 }
@@ -351,8 +412,12 @@ static void drop_flush_leaves_a_busy_link(void) {
 // 6. A publisher that overflows the batch while an earlier overflow is still
 //    parked ships that parked batch under the link mutex alone, so a small
 //    publisher keeps appending while it is on the wire. A burst of samples of
-//    0.6 batch each (every one overflows) runs over a 20 ms link while a
-//    small publisher sends every 5 ms.
+//    0.6 batch each (every one overflows) runs while the link holds each
+//    write until the small publisher has published four times against it.
+//    A publish that had to wait for the link sees the write it raced finish
+//    first (its hold lapses after OVERFLOW_HOLD_MS); nine in ten must not.
+#define OVERFLOW_HOLD_MS 1000
+
 static atomic_int g_burst_done;
 
 static void *burst_sender(void *arg) {
@@ -364,42 +429,42 @@ static void *burst_sender(void *arg) {
     return NULL;
 }
 
-static int cmp_ulong(const void *a, const void *b) {
-    unsigned long x = *(const unsigned long *)a, y = *(const unsigned long *)b;
-    return (x > y) - (x < y);
-}
-
 static void small_publisher_keeps_going_during_overflow_drains(void) {
     printf("a small publisher keeps appending while an overflow's parked batch is written\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 20000);
+    hold_link(OVERFLOW_HOLD_MS, false);
     atomic_store(&g_burst_done, 0);
     _z_task_t t_burst;
     _z_task_init(&t_burst, NULL, burst_sender, NULL);
-    static unsigned long lat_us[4096];
-    int n_lat = 0;
-    while (atomic_load(&g_burst_done) == 0 && n_lat < 4096) {
-        z_clock_t start = z_clock_now();
-        send_push(16);
-        lat_us[n_lat++] = z_clock_elapsed_us(&start);
-        z_sleep_us(5000);
+    int n_pub = 0, n_held = 0, w = 0;
+    for (;;) {
+        while (atomic_load(&g_started) <= w && atomic_load(&g_burst_done) == 0) {
+            z_sleep_us(100);
+        }
+        if (atomic_load(&g_started) <= w) {
+            break;  // the burst is done and wrote nothing more
+        }
+        w++;
+        for (int k = 0; k < 4; k++) {
+            send_push(16);
+            n_pub++;
+            if (write_held(w)) {
+                n_held++;
+            }
+        }
+        release_write(w);
     }
+    release_link();
     _z_task_join(&t_burst);
     _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
-    qsort(lat_us, (size_t)n_lat, sizeof(lat_us[0]), cmp_ulong);
-    int over = 0;
-    for (int i = 0; i < n_lat; i++) {
-        if (lat_us[i] >= 10000) {
-            over++;
-        }
-    }
     int n = atomic_load(&g_nwrites);
     int bad = -1;
-    printf("        %d small publish(es): p50 %lu us, p90 %lu us, max %lu us, %d of them >= 10 ms\n", n_lat,
-           n_lat ? lat_us[n_lat / 2] : 0ul, n_lat ? lat_us[(n_lat * 9) / 10] : 0ul, n_lat ? lat_us[n_lat - 1] : 0ul,
-           over);
-    CHECK(n_lat > 0 && lat_us[(n_lat * 9) / 10] < 10000,
-          "nine in ten small publishes return without a link write's wait");
+    printf(
+        "        %d small publish(es) against %d held write(s): %d returned while the write was held, %d hold(s) "
+        "lapsed\n",
+        n_pub, w, n_held, atomic_load(&g_hold_expired));
+    CHECK(w >= 4, "the burst's overflows were written");
+    CHECK(n_pub > 0 && n_held * 10 >= n_pub * 9, "nine in ten small publishes return without waiting for the link");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     close_fake_session();
 }
@@ -408,9 +473,11 @@ static void small_publisher_keeps_going_during_overflow_drains(void) {
 //    wire; it waits without the tx mutex, so a batched publisher behind it
 //    is not held up.
 static atomic_int g_express_done;
+static atomic_int g_express_entered;
 
 static void *express_sender(void *arg) {
     (void)arg;
+    atomic_store(&g_express_entered, 1);
     send_push_qos(16, _z_n_qos_make(1, 1, Z_PRIORITY_DEFAULT));
     atomic_store(&g_express_done, 1);
     return NULL;
@@ -419,32 +486,31 @@ static void *express_sender(void *arg) {
 static void express_waits_for_the_link_without_the_tx_mutex(void) {
     printf("an express sample waits for a train without holding up a batched publisher\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 200000);
-    atomic_store(&g_train_done, 0);
     atomic_store(&g_express_done, 0);
+    atomic_store(&g_express_entered, 0);
     _z_task_t t_train, t_express;
-    _z_task_init(&t_train, NULL, train_sender, NULL);
-    while (atomic_load(&g_in_write) == 0 && atomic_load(&g_train_done) == 0) {
+    start_held_train(&t_train);
+    _z_task_init(&t_express, NULL, express_sender, NULL);
+    while (atomic_load(&g_express_entered) == 0) {
         z_sleep_us(100);
     }
-    _z_task_init(&t_express, NULL, express_sender, NULL);
+    // Room to reach the link. Best effort: an express sample that is late
+    // makes the check below weaker, never wrong, since the link is held.
     z_sleep_us(5000);
-    z_clock_t start = z_clock_now();
     z_result_t ret = send_push(16);
-    unsigned long pub_ms = z_clock_elapsed_ms(&start);
-    bool train_still_running = atomic_load(&g_train_done) == 0;
+    bool pub_held = write_held(1);
     bool express_waiting = atomic_load(&g_express_done) == 0;
+    release_link();
     _z_task_join(&t_train);
     _z_task_join(&t_express);
     _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
     int n = atomic_load(&g_nwrites);
     int bad = -1;
     dump_writes(n);
-    printf("        the batched publish took %lu ms; the express sample was %s, the train %s\n", pub_ms,
-           express_waiting ? "still waiting" : "out", train_still_running ? "still on the wire" : "done");
+    printf("        the batched publish returned with the express sample %s and the train %s\n",
+           express_waiting ? "still waiting" : "out", pub_held ? "held" : "done");
     CHECK(ret == _Z_RES_OK, "the batched publish succeeds");
-    CHECK(pub_ms < 50 && express_waiting && train_still_running,
-          "the batched publish returns while the express sample waits for the train");
+    CHECK(pub_held && express_waiting, "the batched publish returns while the express sample waits for the train");
     CHECK(sns_consecutive(n, &bad), "every write's SN is one more than the one before it");
     close_fake_session();
 }
@@ -493,30 +559,26 @@ static void *keep_alive_sender(void *arg) {
 static void keep_alive_never_holds_publishers_behind_a_busy_link(void) {
     printf("a keep-alive that meets a busy link leaves publishers' tx-mutex wait bounded\n");
     open_fake_session();
-    atomic_store(&g_write_delay_us, 200000);
-    atomic_store(&g_train_done, 0);
     atomic_store(&g_keep_alive_done, 0);
     _z_task_t t_train;
-    _z_task_init(&t_train, NULL, train_sender, NULL);
-    while (atomic_load(&g_in_write) == 0 && atomic_load(&g_train_done) == 0) {
-        z_sleep_us(100);
-    }
+    start_held_train(&t_train);
     _z_task_t t_ka;
     _z_task_init(&t_ka, NULL, keep_alive_sender, NULL);
-    z_sleep_ms(5);  // the keep-alive reaches the link while the train holds it
-    z_clock_t start = z_clock_now();
+    while (atomic_load(&g_keep_alive_done) == 0 && write_held(1)) {
+        z_sleep_us(100);
+    }
+    bool ka_held = atomic_load(&g_keep_alive_done) != 0 && write_held(1);
     z_result_t ret = send_push(16);
-    unsigned long pub_ms = z_clock_elapsed_ms(&start);
-    bool ka_done = atomic_load(&g_keep_alive_done) != 0;
-    bool train_still_running = atomic_load(&g_train_done) == 0;
+    bool pub_held = write_held(1);
+    release_link();
     _z_task_join(&t_ka);
     _z_task_join(&t_train);
     _z_send_n_batch(&g_zn, Z_CONGESTION_CONTROL_BLOCK);
-    printf("        the publish took %lu ms; the keep-alive was %s; the train %s\n", pub_ms,
-           ka_done ? "done" : "still waiting", train_still_running ? "still on the wire" : "done");
+    printf("        the keep-alive returned with the train %s; the publish with it %s\n", ka_held ? "held" : "done",
+           pub_held ? "held" : "done");
     CHECK(ret == _Z_RES_OK, "the publish succeeds");
-    CHECK(ka_done && train_still_running, "the keep-alive returns while the link is still busy");
-    CHECK(pub_ms < 50 && train_still_running, "the publish returns while the link is still busy");
+    CHECK(ka_held, "the keep-alive returns while the link is still busy");
+    CHECK(pub_held, "the publish returns while the link is still busy");
     close_fake_session();
 }
 
