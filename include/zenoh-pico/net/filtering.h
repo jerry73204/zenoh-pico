@@ -109,6 +109,35 @@ static inline bool _z_write_filter_active(const _z_write_filter_t *filter) {
 }
 #endif
 
+/* nano-ros issue 7108 -- with Z_FEATURE_MATCHED_ONLY_WIRE, a write whose only
+ * matches are same-session subscribers goes to them alone: `destination`
+ * narrowed to Z_LOCALITY_SESSION_LOCAL while the filter knows of no remote
+ * target and at least one local one. Every other case returns `destination`
+ * unchanged, so a write with a remote match costs what it does without the
+ * feature. Read without the filter's lock, as `_z_write_filter_active` reads
+ * its state: a match that changes during the call changes at most that one
+ * write's destination.
+ *
+ * Multi-threaded builds only. A single-threaded build starts its filter OFF
+ * with no targets (it has no read task to learn remote matches before the
+ * first write), so "no remote target" there does not mean "no remote
+ * subscriber", and narrowing would keep early writes off the wire. */
+#if Z_FEATURE_MATCHED_ONLY_WIRE == 1 && Z_FEATURE_INTEREST == 1 && Z_FEATURE_LOCAL_SUBSCRIBER == 1 && \
+    Z_FEATURE_MULTI_THREAD == 1
+static inline z_locality_t _z_write_filter_destination(const _z_write_filter_t *filter, z_locality_t destination) {
+    const _z_write_filter_ctx_t *ctx = _Z_RC_IN_VAL(&filter->ctx);
+    if (ctx->targets == NULL && ctx->local_targets > 0 && _z_locality_allows_local(destination)) {
+        return Z_LOCALITY_SESSION_LOCAL;
+    }
+    return destination;
+}
+#else
+static inline z_locality_t _z_write_filter_destination(const _z_write_filter_t *filter, z_locality_t destination) {
+    _ZP_UNUSED(filter);
+    return destination;
+}
+#endif
+
 #ifdef __cplusplus
 }
 #endif

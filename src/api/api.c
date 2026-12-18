@@ -1554,15 +1554,19 @@ z_result_t _z_publisher_put_impl(const z_loaned_publisher_t *pub, z_moved_bytes_
         }
 #endif
         // Check if write filter is active before writing
-        if (
+        bool use_filter = true;
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-            session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+        use_filter = session->_tp._type != _Z_TRANSPORT_MULTICAST_TYPE;
 #endif
-            !_z_write_filter_active(&pub->_filter)) {
+        if (!use_filter || !_z_write_filter_active(&pub->_filter)) {
+            // nano-ros issue 7108: local subscribers only, while no remote one matches.
+            z_locality_t destination = use_filter
+                                           ? _z_write_filter_destination(&pub->_filter, pub->_allowed_destination)
+                                           : pub->_allowed_destination;
             // Write value
             ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,
                            pub->_priority, pub->_is_express, opt.timestamp, attachment_bytes, reliability, source_info,
-                           pub->_allowed_destination);
+                           destination);
         }
     } else {
         _Z_ERROR_LOG(_Z_ERR_SESSION_CLOSED);
@@ -1621,13 +1625,16 @@ z_result_t _z_publisher_delete_impl(const z_loaned_publisher_t *pub, const z_pub
     session = _Z_RC_IN_VAL(&pub->_zn);
 #endif
     z_result_t ret = _Z_RES_OK;
-    if (
+    bool use_filter = true;
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 0
-        session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||
+    use_filter = session->_tp._type != _Z_TRANSPORT_MULTICAST_TYPE;
 #endif
-        !_z_write_filter_active(&pub->_filter)) {
+    if (!use_filter || !_z_write_filter_active(&pub->_filter)) {
+        // nano-ros issue 7108: local subscribers only, while no remote one matches.
+        z_locality_t destination = use_filter ? _z_write_filter_destination(&pub->_filter, pub->_allowed_destination)
+                                              : pub->_allowed_destination;
         ret = _z_write(session, &pub->_key, NULL, NULL, Z_SAMPLE_KIND_DELETE, pub->_congestion_control, pub->_priority,
-                       pub->_is_express, opt.timestamp, NULL, reliability, source_info, pub->_allowed_destination);
+                       pub->_is_express, opt.timestamp, NULL, reliability, source_info, destination);
     }
 #if Z_FEATURE_ADVANCED_PUBLICATION == 1
     if (cache != NULL) {
