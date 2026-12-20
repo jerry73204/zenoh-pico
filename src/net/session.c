@@ -190,9 +190,12 @@ typedef struct {
  * original timeout remains. In peer mode, remaining PENDING locators are used to
  * decide which connect locators still need to be added as peers.
  */
+/* nano-ros (GitHub #7203): `single_attempt` tries each pending locator once,
+ * each bounded by a positive `timeout_ms`, and never sleeps to retry: the
+ * caller retries on its own schedule. */
 static z_result_t _z_open_connect_locator(_z_session_rc_t *zn, _z_pending_peers_t *pending_peers, const _z_id_t *zid,
                                           _z_config_t *config, int32_t timeout_ms, bool exit_on_non_retryable_failure,
-                                          _z_open_connect_result_t *out) {
+                                          bool single_attempt, _z_open_connect_result_t *out) {
     size_t connect_len = _z_pending_peer_svec_len(&pending_peers->_peers);
     z_result_t last_retryable_ret = _Z_ERR_TRANSPORT_OPEN_FAILED;
     z_result_t last_non_retryable_ret = _Z_RES_OK;
@@ -275,7 +278,7 @@ static z_result_t _z_open_connect_locator(_z_session_rc_t *zn, _z_pending_peers_
             _Z_DEBUG("Removing connect locator [%zu] from pending set due to non-retryable error", i);
         }
 
-        if (!_z_pending_peers_has_pending(pending_peers)) {
+        if (!_z_pending_peers_has_pending(pending_peers) || single_attempt) {
             break;
         }
 
@@ -295,8 +298,18 @@ static z_result_t _z_open_connect_locator(_z_session_rc_t *zn, _z_pending_peers_
     return last_retryable_ret;
 }
 
+static z_result_t _z_open_locators_client_with(_z_session_rc_t *zn, const _z_string_svec_t *connect_locators,
+                                               const _z_id_t *zid, _z_config_t *config, int32_t timeout_ms,
+                                               bool single_attempt);
+
 z_result_t _z_open_locators_client(_z_session_rc_t *zn, const _z_string_svec_t *connect_locators, const _z_id_t *zid,
                                    _z_config_t *config, int32_t timeout_ms) {
+    return _z_open_locators_client_with(zn, connect_locators, zid, config, timeout_ms, false);
+}
+
+static z_result_t _z_open_locators_client_with(_z_session_rc_t *zn, const _z_string_svec_t *connect_locators,
+                                               const _z_id_t *zid, _z_config_t *config, int32_t timeout_ms,
+                                               bool single_attempt) {
     size_t connect_len = _z_string_svec_len(connect_locators);
 
     if (connect_len == 0) {
@@ -307,7 +320,8 @@ z_result_t _z_open_locators_client(_z_session_rc_t *zn, const _z_string_svec_t *
     _z_pending_peers_t pending_peers = _z_pending_peers_null();
     _Z_RETURN_IF_ERR(_z_pending_peers_copy_from_locators(&pending_peers, connect_locators));
     _z_open_connect_result_t connect_result;
-    z_result_t ret = _z_open_connect_locator(zn, &pending_peers, zid, config, timeout_ms, false, &connect_result);
+    z_result_t ret =
+        _z_open_connect_locator(zn, &pending_peers, zid, config, timeout_ms, false, single_attempt, &connect_result);
     _z_pending_peers_clear(&pending_peers);
     return ret;
 }
@@ -377,7 +391,7 @@ z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locato
     if (!transport_opened && (connect_len > 0)) {
         _z_open_connect_result_t connect_result;
         _Z_CLEAN_RETURN_IF_ERR(_z_open_connect_locator(zn, &pending_peers, zid, config, connect_timeout_ms,
-                                                       connect_exit_on_failure, &connect_result),
+                                                       connect_exit_on_failure, false, &connect_result),
                                _z_pending_peers_clear(&pending_peers));
         transport_opened = connect_result.transport_opened;
         remaining_timeout_ms = connect_result.remaining_timeout_ms;
@@ -420,9 +434,24 @@ static inline const char *_z_open_connect_exit_on_failure_default(z_whatami_t mo
                                       : Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT;
 }
 
+/* nano-ros (GitHub #7203): `connect_timeout_override`, when not NULL, makes a
+ * client open ONE attempt bounded by that budget instead of the config's
+ * budget and its retries (see `_z_client_reopen_task_fn`). A peer open takes
+ * the budget and keeps its retries. */
+static z_result_t _z_open_locators_with(_z_session_rc_t *zn, const _z_string_svec_t *listen_locators,
+                                        const _z_string_svec_t *connect_locators, const _z_id_t *zid,
+                                        _z_config_t *config, z_whatami_t mode, const int32_t *connect_timeout_override);
+
 z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_locators,
                             const _z_string_svec_t *connect_locators, const _z_id_t *zid, _z_config_t *config,
                             z_whatami_t mode) {
+    return _z_open_locators_with(zn, listen_locators, connect_locators, zid, config, mode, NULL);
+}
+
+static z_result_t _z_open_locators_with(_z_session_rc_t *zn, const _z_string_svec_t *listen_locators,
+                                        const _z_string_svec_t *connect_locators, const _z_id_t *zid,
+                                        _z_config_t *config, z_whatami_t mode,
+                                        const int32_t *connect_timeout_override) {
     size_t listen_len = _z_string_svec_len(listen_locators);
     size_t connect_len = _z_string_svec_len(connect_locators);
 
@@ -482,9 +511,14 @@ z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_
     }
 #endif
 
+    if (connect_timeout_override != NULL) {
+        connect_timeout_ms = *connect_timeout_override;
+    }
+
     switch (mode) {
         case Z_WHATAMI_CLIENT:
-            return _z_open_locators_client(zn, connect_locators, zid, config, connect_timeout_ms);
+            return _z_open_locators_client_with(zn, connect_locators, zid, config, connect_timeout_ms,
+                                                connect_timeout_override != NULL);
 
         case Z_WHATAMI_PEER: {
             _z_string_t *listen_locator = (listen_len == 1) ? _z_string_svec_get(listen_locators, 0) : NULL;
@@ -538,7 +572,15 @@ z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_
  * - An error if no primary transport could be established, or if peer policy requires
  *   failure (e.g. exit-on-failure with incomplete connectivity).
  */
+static z_result_t _z_open_with(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid,
+                               const int32_t *connect_timeout_override);
+
 z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {
+    return _z_open_with(zn, config, zid, NULL);
+}
+
+static z_result_t _z_open_with(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid,
+                               const int32_t *connect_timeout_override) {
     z_result_t ret = _Z_RES_OK;
     _z_atomic_bool_store(&_Z_RC_IN_VAL(zn)->_tp_ready, false, _z_memory_order_release);
     _Z_RC_IN_VAL(zn)->_tp._type = _Z_TRANSPORT_NONE;
@@ -554,14 +596,16 @@ z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid)
             _Z_RC_IN_VAL(zn)->_mode = mode;
 
             if ((_z_string_svec_len(&listen_locators) > 0) || (_z_string_svec_len(&connect_locators) > 0)) {
-                ret = _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, mode);
+                ret = _z_open_locators_with(zn, &listen_locators, &connect_locators, zid, config, mode,
+                                            connect_timeout_override);
             } else {
                 ret = _z_locators_by_scout(config, zid, &connect_locators);
                 if (ret == _Z_RES_OK) {
                     if (_z_string_svec_len(&connect_locators) == 0) {
                         ret = _Z_ERR_SCOUT_NO_RESULTS;
                     } else {
-                        ret = _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, mode);
+                        ret = _z_open_locators_with(zn, &listen_locators, &connect_locators, zid, config, mode,
+                                                    connect_timeout_override);
                     }
                 }
             }
@@ -595,7 +639,18 @@ _z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *execut
         return _z_fut_fn_result_ready();
     }
     _z_session_transport_mutex_lock(s);
+#if Z_FEATURE_MULTI_THREAD == 0
+    /* nano-ros (GitHub #7203): in a single-threaded build this task runs in
+     * the application's own spin, so a reopen that spends the session's whole
+     * connect budget (retrying a handshake nobody answers, 10 s by default)
+     * stops the application for that long. One attempt, bounded by
+     * Z_REOPEN_ATTEMPT_BUDGET_MS: the task re-arms itself every second until
+     * the peer answers, so it still retries, without holding the spin. */
+    const int32_t reopen_budget_ms = Z_REOPEN_ATTEMPT_BUDGET_MS;
+    z_result_t ret = _z_open_with(&zs, &s->_config, &s->_local_zid, &reopen_budget_ms);
+#else
     z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);
+#endif
     _z_session_transport_mutex_unlock(s);
     if (ret != _Z_RES_OK) {
         if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED || ret == _Z_ERR_SCOUT_NO_RESULTS ||
