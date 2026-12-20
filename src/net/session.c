@@ -639,9 +639,9 @@ _z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *execut
         return _z_fut_fn_result_ready();
     }
     _z_session_transport_mutex_lock(s);
-#if Z_FEATURE_MULTI_THREAD == 0
-    /* nano-ros (GitHub #7203): in a single-threaded build this task runs in
-     * the application's own spin, so a reopen that spends the session's whole
+#if Z_REOPEN_SINGLE_ATTEMPT == 1
+    /* nano-ros (GitHub #7203): where this task runs in the application's own
+     * spin (Z_REOPEN_SINGLE_ATTEMPT), a reopen that spends the session's whole
      * connect budget (retrying a handshake nobody answers, 10 s by default)
      * stops the application for that long. One attempt, bounded by
      * Z_REOPEN_ATTEMPT_BUDGET_MS: the task re-arms itself every second until

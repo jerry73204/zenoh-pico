@@ -253,10 +253,22 @@ typedef struct _z_session_t {
 z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid);
 
 #if Z_FEATURE_AUTO_RECONNECT == 1
-/* nano-ros (GitHub #7203): in a single-threaded build, the budget of one
+/* nano-ros (GitHub #7203): whether the reopen task runs in the application's
+ * own spin, so it makes one attempt per wake instead of spending the whole
+ * connect budget. A single-threaded build does; an embedding whose caller
+ * drives a multi-threaded build's executor sets it to 1. */
+#ifndef Z_REOPEN_SINGLE_ATTEMPT
+#if Z_FEATURE_MULTI_THREAD == 0
+#define Z_REOPEN_SINGLE_ATTEMPT 1
+#else
+#define Z_REOPEN_SINGLE_ATTEMPT 0
+#endif
+#endif
+/* nano-ros (GitHub #7203): under Z_REOPEN_SINGLE_ATTEMPT, the budget of one
  * reopen attempt (its connect and handshake), in ms. The reopen task makes one
  * attempt per wake and re-arms itself every second, so this is the longest a
- * reopen holds the spin that drives it. */
+ * reopen holds the spin that drives it, past one more receive already
+ * started. */
 #ifndef Z_REOPEN_ATTEMPT_BUDGET_MS
 #define Z_REOPEN_ATTEMPT_BUDGET_MS Z_CONFIG_SOCKET_TIMEOUT
 #endif
