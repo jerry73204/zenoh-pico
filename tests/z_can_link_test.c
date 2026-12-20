@@ -95,9 +95,11 @@ int main(void) {
     const char *dev = CAN_DEV;
 
     if (if_nametoindex(dev) == 0) {
-        printf("z_can_link_test: no interface '%s' -- skipping\n", dev);
+        printf("z_can_link_test: NOT RUN: no interface '%s'\n", dev);
         printf("  create one with: sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0\n");
-        return 0;
+        // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+        // cannot run it reports it SKIPPED, never PASSED.
+        return 77;
     }
 
     printf("z_can_link_test on '%s'\n", dev);
@@ -156,8 +158,10 @@ int main(void) {
 #else
 
 int main(void) {
-    printf("z_can_link_test: built without Z_FEATURE_LINK_CAN -- skipping\n");
-    return 0;
+    printf("z_can_link_test: NOT RUN: built without Z_FEATURE_LINK_CAN\n");
+    // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+    // cannot run it reports it SKIPPED, never PASSED.
+    return 77;
 }
 
 #endif

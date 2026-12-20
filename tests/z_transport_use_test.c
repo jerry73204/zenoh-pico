@@ -294,7 +294,9 @@ int main(void) {
 
 #else
 int main(void) {
-    printf("SKIP: needs Z_FEATURE_MULTI_THREAD, BATCHING and FRAGMENTATION\n");
-    return 0;
+    printf("z_transport_use_test: NOT RUN: needs Z_FEATURE_MULTI_THREAD, BATCHING and FRAGMENTATION\n");
+    // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+    // cannot run it reports it SKIPPED, never PASSED.
+    return 77;
 }
 #endif

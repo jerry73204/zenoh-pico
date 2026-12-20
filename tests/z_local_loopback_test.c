@@ -858,8 +858,10 @@ int main(void) {
 #else
 int main(void) {
     printf(
-        "This test requires: Z_FEATURE_SUBSCRIPTION, Z_FEATURE_QUERYABLE, Z_FEATURE_QUERY, Z_FEATURE_LOCAL_SUBSCRIBER"
-        "and Z_FEATURE_LOCAL_QUERYABLE.\n");
-    return 0;
+        "z_local_loopback_test: NOT RUN: needs Z_FEATURE_SUBSCRIPTION, Z_FEATURE_QUERYABLE, Z_FEATURE_QUERY, "
+        "Z_FEATURE_LOCAL_SUBSCRIBER and Z_FEATURE_LOCAL_QUERYABLE.\n");
+    // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+    // cannot run it reports it SKIPPED, never PASSED.
+    return 77;
 }
 #endif

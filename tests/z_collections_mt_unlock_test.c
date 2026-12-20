@@ -199,5 +199,10 @@ int main(void) {
 }
 
 #else
-int main(void) { return 0; }
+int main(void) {
+    printf("z_collections_mt_unlock_test: NOT RUN: needs Z_FEATURE_MULTI_THREAD\n");
+    // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+    // cannot run it reports it SKIPPED, never PASSED.
+    return 77;
+}
 #endif

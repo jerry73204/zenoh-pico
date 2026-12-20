@@ -601,7 +601,11 @@ int main(void) {
 
 #else
 int main(void) {
-    printf("SKIP: needs Z_FEATURE_TX_SPLIT_LOCK, BATCHING, FRAGMENTATION and MULTI_THREAD\n");
-    return 0;
+    printf(
+        "z_tx_split_lock_order_test: NOT RUN: needs Z_FEATURE_TX_SPLIT_LOCK, BATCHING, FRAGMENTATION and "
+        "MULTI_THREAD\n");
+    // nano-ros: 77 is ctest's SKIP_RETURN_CODE for this test, so a build that
+    // cannot run it reports it SKIPPED, never PASSED.
+    return 77;
 }
 #endif
