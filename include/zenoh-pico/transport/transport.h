@@ -349,6 +349,18 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
                                          _z_transport_peer_unicast_t **output_peer);
 _z_transport_common_t *_z_transport_get_common(_z_transport_t *zt);
 size_t _z_transport_get_peers_count(_z_transport_t *zt);
+
+/*
+ * nano-ros: how many fragmented messages this process dropped in reassembly,
+ * over every unicast and multicast transport: those whose fragments
+ * overflowed the Z_FRAG_MAX_SIZE defragmentation buffer, and, in a build
+ * without Z_FEATURE_FRAGMENTATION, every fragment. Such a drop returns
+ * _Z_RES_OK to the read loop and reaches no callback, so this count is the
+ * only trace of it a caller can read. Monotonic; it wraps only at SIZE_MAX.
+ */
+size_t _z_transport_defrag_drops(void);
+/* Count one reassembly drop (the read loops call this). */
+void _z_transport_count_defrag_drop(void);
 z_result_t _z_transport_close(_z_transport_t *zt, uint8_t reason);
 void _z_transport_clear(_z_transport_t *zt);
 void _z_transport_free(_z_transport_t **zt);

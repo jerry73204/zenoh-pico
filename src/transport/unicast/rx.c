@@ -227,6 +227,7 @@ static z_result_t _z_unicast_handle_fragment_inner(_z_transport_unicast_t *ztu, 
         // Drop message if it exceeds the fragmentation size
         if (*dbuf_state == _Z_DBUF_STATE_OVERFLOW) {
             _Z_INFO("Fragment dropped because defragmentation buffer has overflown");
+            _z_transport_count_defrag_drop();
             _z_wbuf_clear(dbuf);
             *dbuf_state = _Z_DBUF_STATE_NULL;
             return _Z_RES_OK;
@@ -262,6 +263,7 @@ static z_result_t _z_unicast_handle_fragment_inner(_z_transport_unicast_t *ztu, 
     _ZP_UNUSED(msg);
     _ZP_UNUSED(peer);
     _Z_INFO("Fragment dropped because fragmentation feature is deactivated");
+    _z_transport_count_defrag_drop();
 #endif
     return ret;
 }

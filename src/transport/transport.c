@@ -18,12 +18,25 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "zenoh-pico/collections/atomic.h"
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/protocol/core.h"
 #include "zenoh-pico/transport/transport.h"
 #include "zenoh-pico/transport/unicast/transport.h"
 #include "zenoh-pico/utils/logging.h"
 #include "zenoh-pico/utils/sleep.h"
+
+// nano-ros: zero-initialised static storage, so no init call is needed before
+// the first read loop runs.
+static _z_atomic_size_t _z_defrag_drops;
+
+size_t _z_transport_defrag_drops(void) {
+    return _z_atomic_size_load(&_z_defrag_drops, _z_memory_order_relaxed);
+}
+
+void _z_transport_count_defrag_drop(void) {
+    (void)_z_atomic_size_fetch_add(&_z_defrag_drops, 1, _z_memory_order_relaxed);
+}
 
 size_t _z_transport_get_peers_count(_z_transport_t *zt) {
     size_t count = 0;
