@@ -521,8 +521,11 @@ static void test_next_wake_skips_named_futures(void) {
     _z_executor_spin(&ex);
     assert(poll.call_count == 1 && lease.call_count == 1);
     // Only the poll counts without a skip: ~1 ms. With it, the lease: ~400 ms.
-    assert(_z_executor_next_wake_ms(&ex, NULL, &ms) && ms <= 1);
-    // The schedule keeps whole milliseconds from the executor's epoch, so the answer may round up by one.
+    // The schedule keeps whole milliseconds from the executor's epoch, and
+    // `zp_clock_elapsed_ms_since` truncates toward zero, which rounds up when
+    // the nanoseconds borrow, so each answer may round up by one
+    // (nano-ros #7677: `ms <= 1` went red under load).
+    assert(_z_executor_next_wake_ms(&ex, NULL, &ms) && ms <= 2);
     assert(_z_executor_next_wake_ms(&ex, skip_poll_1ms, &ms) && ms > 300 && ms <= 401);
 
     // Skipping everything there is: no counted future.
